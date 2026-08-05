@@ -1,0 +1,10 @@
+# macOSのFinder情報
+.DS_Store
+
+# ローカル依存関係と環境変数
+node_modules/
+.env
+.env.*
+
+# 端末間共有用にアプリが書き出す個人データCSV
+*.csv
