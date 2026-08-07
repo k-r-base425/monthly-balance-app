@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check app.js && node --check src/config.js && node --check src/model.js && node --check src/classifier.js && node --check src/csv.js && node --check src/vault.js && node --check src/activity.js && node --check service-worker.js",
+    "check": "node --check app.js && node --check src/config.js && node --check src/model.js && node --check src/classifier.js && node --check src/expense-form.js && node --check src/csv.js && node --check src/vault.js && node --check src/activity.js && node --check service-worker.js",
     "test": "node --test tests/*.test.js",
     "verify": "npm run check && npm test"
   }

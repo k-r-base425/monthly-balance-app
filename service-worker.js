@@ -1,5 +1,5 @@
 // GitHub Pagesのサブパスでも動くよう、登録元の相対URLだけをキャッシュします。
-const CACHE_NAME = "monthly-balance-static-v2";
+const CACHE_NAME = "monthly-balance-static-v3";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -9,6 +9,7 @@ const APP_SHELL = [
   "./src/config.js",
   "./src/model.js",
   "./src/classifier.js",
+  "./src/expense-form.js",
   "./src/csv.js",
   "./src/vault.js",
   "./src/activity.js",

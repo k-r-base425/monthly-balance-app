@@ -45,11 +45,26 @@ export const ALLOWED_RECORD_TYPES = new Set([
   "classification_rule",
 ]);
 
-const ALLOWED_CATEGORIES = new Map([
+// v1では旧「会食・外食」だけ、v2では旧値と新しい外食2分類を読めます。
+// CSVの形式番号ごとに許可値を分け、古いアプリが知らない分類をv1として
+// 紛れ込ませないようにします。
+const V1_ALLOWED_CATEGORIES = new Map([
   ["仕入れ", new Set(["アパスク", "外仕入れ", "ネット仕入れ"])],
   ["事業経費", new Set(["備品・消耗品", "車・交通費", "その他事業経費"])],
   ["生活費", new Set(["食費", "日用品", "会食・外食", "雑費"])],
   ["未分類", new Set(["未分類"])],
+]);
+
+const V2_ALLOWED_CATEGORIES = new Map([
+  ["仕入れ", new Set(["アパスク", "外仕入れ", "ネット仕入れ"])],
+  ["事業経費", new Set(["備品・消耗品", "車・交通費", "その他事業経費", "外食（経費）"])],
+  ["生活費", new Set(["食費", "日用品", "会食・外食", "外食（自費）", "雑費"])],
+  ["未分類", new Set(["未分類"])],
+]);
+
+const ALLOWED_CATEGORIES_BY_SCHEMA = new Map([
+  [1, V1_ALLOWED_CATEGORIES],
+  [2, V2_ALLOWED_CATEGORIES],
 ]);
 
 function safeSpreadsheetText(value) {
@@ -190,8 +205,8 @@ function hasValidAmount(value) {
   return /^\d+(?:\.0+)?$/.test(text) && Number.isSafeInteger(Number(text)) && Number(text) >= 0;
 }
 
-function validateCategory(record) {
-  const permittedSubcategories = ALLOWED_CATEGORIES.get(record.category);
+function validateCategory(record, schemaVersion) {
+  const permittedSubcategories = ALLOWED_CATEGORIES_BY_SCHEMA.get(schemaVersion)?.get(record.category);
   return Boolean(permittedSubcategories && permittedSubcategories.has(record.subcategory));
 }
 
@@ -253,12 +268,16 @@ function payloadRecord(entry) {
 
 function validateMetadata(entry, lineNumber) {
   if (String(entry.app_name) !== APP_NAME) throw new Error(`${lineNumber}行目: このアプリ用ではないCSVです。`);
-  if (String(entry.schema_version) !== String(APP_SCHEMA_VERSION)) throw new Error(`${lineNumber}行目: 対応していないCSV形式です。`);
+  // 形式番号は整数文字列だけを受け付けます（例: "2.0" は許可しません）。
+  if (!/^\d+$/.test(String(entry.schema_version))) throw new Error(`${lineNumber}行目: 対応していないCSV形式です。`);
+  const schemaVersion = Number(entry.schema_version);
+  if (!ALLOWED_CATEGORIES_BY_SCHEMA.has(schemaVersion)) throw new Error(`${lineNumber}行目: 対応していないCSV形式です。`);
   if (!entry.record_id || !ALLOWED_RECORD_TYPES.has(entry.record_type)) throw new Error(`${lineNumber}行目: 管理IDまたは明細種別が不正です。`);
   if (!isIsoTimestamp(entry.created_at) || !isIsoTimestamp(entry.updated_at)) throw new Error(`${lineNumber}行目: 作成・更新日時が不正です。`);
   if (entry.deleted_at && !isIsoTimestamp(entry.deleted_at)) throw new Error(`${lineNumber}行目: 削除日時が不正です。`);
   if (!["", "true", "false"].includes(entry.purged)) throw new Error(`${lineNumber}行目: purged列が不正です。`);
   if (!/^\d+$/.test(String(entry.revision ?? "0"))) throw new Error(`${lineNumber}行目: revision列が不正です。`);
+  return schemaVersion;
 }
 
 function validateVisibleColumns(entry, lineNumber) {
@@ -294,7 +313,7 @@ function validateVisibleColumns(entry, lineNumber) {
   }
 }
 
-function validateRecord(record, lineNumber) {
+function validateRecord(record, lineNumber, schemaVersion) {
   if (!record || typeof record !== "object" || !record.id || !ALLOWED_RECORD_TYPES.has(record.type)) {
     throw new Error(`${lineNumber}行目: 明細の管理情報が不正です。`);
   }
@@ -320,7 +339,7 @@ function validateRecord(record, lineNumber) {
       throw new Error(`${lineNumber}行目: 支払先・内容の互換列が一致しません。`);
     }
     if (!hasValidAmount(record.amount)) throw new Error(`${lineNumber}行目: 金額が不正です。`);
-    if (!validateCategory(record)) throw new Error(`${lineNumber}行目: 分類が不正です。`);
+    if (!validateCategory(record, schemaVersion)) throw new Error(`${lineNumber}行目: 分類が不正です。`);
   }
   if (["fixed_cost", "fixed_saving", "fixed_override", "spot_saving"].includes(record.type)) {
     if (!hasValidAmount(record.amount)) throw new Error(`${lineNumber}行目: 金額が不正です。`);
@@ -334,7 +353,7 @@ function validateRecord(record, lineNumber) {
   if (record.type === "spot_saving" && !isMonth(record.month || monthFromDate(record.date))) {
     throw new Error(`${lineNumber}行目: スポット積立の対象月が不正です。`);
   }
-  if (record.type === "classification_rule" && (!record.keyword || !validateCategory(record))) {
+  if (record.type === "classification_rule" && (!record.keyword || !validateCategory(record, schemaVersion))) {
     throw new Error(`${lineNumber}行目: 分類ルールが不正です。`);
   }
 }
@@ -441,13 +460,13 @@ function stableJson(value) {
   }, {}));
 }
 
-function assertPayloadMatchesColumns(fromColumns, payload, entry, lineNumber) {
+function assertPayloadMatchesColumns(fromColumns, payload, entry, lineNumber, schemaVersion) {
   if (!payload) return fromColumns;
   if (!recordMatchesMetadata(payload, entry)) {
     throw new Error(`${lineNumber}行目: 管理列とpayload_jsonの内容が一致しません。`);
   }
   // payload側も単独で検証し、正規化時に不正値を黙って補正しません。
-  validateRecord(payload, lineNumber);
+  validateRecord(payload, lineNumber, schemaVersion);
   const visible = semanticRecord(fromColumns);
   const hidden = semanticRecord(payload);
   if (stableJson(visible) !== stableJson(hidden)) {
@@ -483,19 +502,24 @@ export function csvToRecords(text) {
   if (new Set(headers).size !== headers.length) throw new Error("CSVの列名が重複しています。");
 
   const records = [];
+  let fileSchemaVersion = null;
   for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
     const values = rows[rowIndex];
     if (values.every((value) => !value)) continue;
     const entry = Object.fromEntries(headers.map((header, index) => [header, values[index] ?? ""]));
     const lineNumber = rowIndex + 1;
-    validateMetadata(entry, lineNumber);
+    const schemaVersion = validateMetadata(entry, lineNumber);
+    if (fileSchemaVersion !== null && fileSchemaVersion !== schemaVersion) {
+      throw new Error(`${lineNumber}行目: CSV内で形式番号が混在しています。`);
+    }
+    fileSchemaVersion = schemaVersion;
     validateVisibleColumns(entry, lineNumber);
     const fromColumns = normalizedColumnEntry(entry);
-    validateRecord(fromColumns, lineNumber);
-    const record = assertPayloadMatchesColumns(fromColumns, payloadRecord(entry), entry, lineNumber);
+    validateRecord(fromColumns, lineNumber, schemaVersion);
+    const record = assertPayloadMatchesColumns(fromColumns, payloadRecord(entry), entry, lineNumber, schemaVersion);
     // 新しい payee_content を持たない旧形式でも、descriptionを結合欄として扱います。
     if (record.type === "expense" && !record.payeeContent) record.payeeContent = record.description || "";
-    validateRecord(record, lineNumber);
+    validateRecord(record, lineNumber, schemaVersion);
     records.push(record);
   }
   if (!records.length) throw new Error("CSVに読み込める明細がありません。");

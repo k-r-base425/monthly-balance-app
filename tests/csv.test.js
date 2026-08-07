@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { csvToRecords, parseCsv, recordsToCsv } from "../src/csv.js";
+import { APP_SCHEMA_VERSION } from "../src/config.js";
 import { addOrUpdateRecord, createInitialState, createRecord, mergeRecords } from "../src/model.js";
 
 // テスト用のCSV再構築。行を意図的に改変してもRFC 4180の引用は保ちます。
@@ -132,6 +133,37 @@ test("payload_jsonがない旧CSVは明示列だけから安全に読み込め�
   });
   const csv = changeColumn(recordsToCsv([record]), "payload_json", "");
   assert.equal(csvToRecords(csv).records[0].amount, 100);
+});
+
+test("CSVはv2で書き出し、v1の旧外食分類を保存値のまま読み込める", () => {
+  const legacyRecord = createRecord("expense", {
+    date: "2026-08-05", payeeContent: "旧会食", description: "旧会食", amount: 1_200, category: "生活費", subcategory: "会食・外食",
+  });
+  const v2Csv = recordsToCsv([legacyRecord]);
+  const rows = parseCsv(v2Csv);
+  assert.equal(rows[1][rows[0].indexOf("schema_version")], String(APP_SCHEMA_VERSION));
+  assert.equal(csvToRecords(v2Csv).records[0].subcategory, "会食・外食");
+
+  const v1Csv = changeColumn(v2Csv, "schema_version", "1");
+  const parsed = csvToRecords(v1Csv);
+  assert.equal(parsed.records[0].subcategory, "会食・外食");
+  assert.equal(parsed.records[0].amount, 1_200);
+});
+
+test("v2は新旧の外食分類を安全に往復し、v1に新分類があるCSVは拒否する", () => {
+  const personal = createRecord("expense", {
+    date: "2026-08-05", payeeContent: "家族ランチ", description: "家族ランチ", amount: 1_000, category: "生活費", subcategory: "外食（自費）",
+  });
+  const business = createRecord("expense", {
+    date: "2026-08-06", payeeContent: "取引先会食", description: "取引先会食", amount: 2_000, category: "事業経費", subcategory: "外食（経費）",
+  });
+  const v2Csv = recordsToCsv([personal, business]);
+  const parsed = csvToRecords(v2Csv);
+  assert.deepEqual(parsed.records.map((record) => [record.category, record.subcategory]), [
+    ["生活費", "外食（自費）"],
+    ["事業経費", "外食（経費）"],
+  ]);
+  assert.throws(() => csvToRecords(changeColumn(recordsToCsv([personal]), "schema_version", "1")), /分類が不正/);
 });
 
 test("初期固定費・固定積立を含む全明細はCSV往復後も同期競合にならない", () => {

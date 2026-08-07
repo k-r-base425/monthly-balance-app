@@ -1,6 +1,7 @@
 // アプリ全体で共通利用する設定値です。
 export const APP_NAME = "月次収支";
-export const APP_SCHEMA_VERSION = 1;
+// CSVの形式はv2です。v1のCSVは取込側だけで互換読み込みします。
+export const APP_SCHEMA_VERSION = 2;
 export const AUTO_LOCK_MS = 10 * 60 * 1000;
 export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const PBKDF2_ITERATIONS = 250_000;
@@ -45,9 +46,27 @@ export const INITIAL_FIXED_SAVING = {
 export const EXPENSE_CATEGORIES = {
   "仕入れ": ["アパスク", "外仕入れ", "ネット仕入れ"],
   "事業経費": ["備品・消耗品", "車・交通費", "その他事業経費"],
-  "生活費": ["食費", "日用品", "会食・外食", "雑費"],
+  "生活費": ["食費", "日用品", "雑費"],
   "未分類": ["未分類"],
 };
+
+// 外食は仕事用か自費かを内容だけでは決められません。通常のプルダウンには
+// 入れず、支出画面の専用ボタンからだけ選べる分類として定義します。
+export const DINING_CLASSIFICATIONS = {
+  personal: { category: "生活費", subcategory: "外食（自費）", label: "自費の外食" },
+  business: { category: "事業経費", subcategory: "外食（経費）", label: "経費の外食" },
+};
+
+// v1までに保存されていた会食・外食は、取込・表示・集計の互換用です。
+// 既存明細を勝手に書き換えないため、新しい専用ボタンの選択肢にはしません。
+export const LEGACY_DINING_CLASSIFICATION = {
+  category: "生活費",
+  subcategory: "会食・外食",
+};
+
+export const DINING_KEYWORDS = [
+  "外食", "ランチ", "カフェ", "喫茶", "レストラン", "居酒屋", "会食",
+];
 
 // 最初から使える控えめな自動分類ルールです。
 // Amazonは購入内容がないと判断できないため、Amazon単体では分類しません。
@@ -74,11 +93,6 @@ export const SYSTEM_CLASSIFICATION_RULES = [
     keywords: ["洗剤", "ティッシュ", "トイレットペーパー", "シャンプー", "石けん", "石鹸", "日用品"],
     category: "生活費",
     subcategory: "日用品",
-  },
-  {
-    keywords: ["外食", "ランチ", "カフェ", "喫茶", "レストラン", "居酒屋", "会食"],
-    category: "生活費",
-    subcategory: "会食・外食",
   },
   {
     keywords: ["美容院", "理容", "床屋"],

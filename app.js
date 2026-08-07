@@ -24,7 +24,19 @@ import {
   spotSavingForMonth,
   trashRecords,
 } from "./src/model.js";
-import { classifyExpense, normalizeDescription } from "./src/classifier.js";
+import {
+  classificationForDiningChoice,
+  classifyExpense,
+  diningChoiceForClassification,
+  hasDiningKeyword,
+  isDiningClassification,
+  isLegacyDiningClassification,
+  normalizeDescription,
+} from "./src/classifier.js";
+import {
+  canSaveDiningKeywordExpense,
+  shouldLearnExpenseClassification,
+} from "./src/expense-form.js";
 import { csvToRecords, recordsToCsv } from "./src/csv.js";
 import { remainingAutoLockMs, shouldAutoLock } from "./src/activity.js";
 import {
@@ -343,8 +355,46 @@ function renderSales() {
 }
 
 function categoryOptions(category, selected) {
-  return Object.entries(EXPENSE_CATEGORIES).map(([group, subcategories]) => `
+  // 旧「会食・外食」は新規候補に出しません。既存明細を編集する時だけ、
+  // 保存済みの値を保てる選択済みoptionを先頭に追加します。
+  const legacyOption = isLegacyDiningClassification(category, selected)
+    ? `<option value="${attr(`${category}|${selected}`)}" selected>生活費 / 外食（自費）</option>`
+    : "";
+  const regularOptions = Object.entries(EXPENSE_CATEGORIES).map(([group, subcategories]) => `
     <optgroup label="${attr(group)}">${subcategories.map((subcategory) => `<option value="${attr(`${group}|${subcategory}`)}"${group === category && subcategory === selected ? " selected" : ""}>${escapeHtml(`${group} / ${subcategory}`)}</option>`).join("")}</optgroup>`).join("");
+  return `${legacyOption}${regularOptions}`;
+}
+
+function classificationLabel(category, subcategory) {
+  // 旧分類は保存値を変えず、画面上だけ自費の外食として分かりやすく示します。
+  if (isLegacyDiningClassification(category, subcategory)) return "生活費 / 外食（自費）";
+  return `${category} / ${subcategory}`;
+}
+
+function diningButtonsMarkup(selectedChoice) {
+  const choices = [
+    ["personal", "自費の外食", "生活費として記録"],
+    ["business", "経費の外食", "変動費として記録"],
+  ];
+  return `<div class="dining-choice-grid" role="group" aria-label="外食の分類を選択">
+    ${choices.map(([choice, label, note]) => {
+    const pressed = selectedChoice === choice;
+    return `<button type="button" class="dining-choice${pressed ? " is-selected" : ""}" data-dining-choice="${choice}" aria-pressed="${pressed}"><strong>${label}</strong><small>${note}</small></button>`;
+  }).join("")}
+  </div>`;
+}
+
+function classificationNote(classification, selectedDiningChoice, record) {
+  if (selectedDiningChoice) {
+    return "外食の分類を選択中です。支払先・内容を編集しても、この選択は変わりません。";
+  }
+  if (record && isLegacyDiningClassification(record.category, record.subcategory)) {
+    return "既存の外食明細です。専用ボタンを押さない限り、保存済みの旧分類は変更しません。";
+  }
+  if (classification.source === "manual-required") {
+    return "ランチ・カフェ・会食などは、自費か経費かを上の外食ボタンで選んでください。";
+  }
+  return `自動分類：${classificationLabel(classification.category, classification.subcategory)}（${classification.source}）`;
 }
 
 function renderExpense() {
@@ -353,18 +403,35 @@ function renderExpense() {
   const initialClassification = record
     ? { category: record.category, subcategory: record.subcategory, source: "saved" }
     : classifyExpense(initialDescription, state.records);
+  const selectedDiningChoice = diningChoiceForClassification(record?.category, record?.subcategory);
+  // 既存の通常分類は、過去に保存済みの利用者判断として編集開始時から保ちます。
+  // "existing" は保存許可用であり、新しい学習ルールを作る明示操作（"true"）とは分けます。
+  const regularClassificationState = record
+    && !isDiningClassification(record.category, record.subcategory)
+    && record.category !== "未分類"
+    ? "existing"
+    : "false";
+  // 専用ボタンが選ばれている時、通常プルダウンは未分類を表示します。
+  // 保存時は専用ボタンを優先するので、外食分類がプルダウンへ混ざりません。
+  const regularClassification = selectedDiningChoice
+    ? { category: "未分類", subcategory: "未分類" }
+    : initialClassification;
   return `
     <div class="view-heading"><div><h2>${record ? "支出を編集" : "支出"}</h2><p>「支払先・内容」は1つにまとめて入力します。例：Amazon 洗剤</p></div>${monthSwitcher()}</div>
     <form class="panel form-panel" data-form="expense">
       <input type="hidden" name="recordId" value="${attr(record?.id || "")}" />
       <input type="hidden" name="autoCategory" value="${attr(initialClassification.category || "未分類")}" />
       <input type="hidden" name="autoSubcategory" value="${attr(initialClassification.subcategory || "未分類")}" />
+      <input type="hidden" name="autoClassificationSource" value="${attr(initialClassification.source || "unknown")}" />
+      <input type="hidden" name="diningChoice" value="${attr(selectedDiningChoice)}" />
+      <input type="hidden" name="manualRegularClassification" value="${regularClassificationState}" />
       <section class="form-section"><h3>支出内容</h3><div class="form-grid">
         <label class="field full"><span>支払先・内容</span><input name="payeeContent" value="${attr(initialDescription)}" autocomplete="off" placeholder="例：Amazon 洗剤" required /></label>
         <label class="field"><span>金額</span><span class="yen-input"><span>¥</span><input name="amount" inputmode="numeric" autocomplete="off" value="${numberInputValue(record?.amount)}" required /></span></label>
         <label class="field"><span>日付</span><input type="date" name="date" value="${attr(record?.date || dateForSelectedMonth())}" required /></label>
-        <label class="field full"><span>分類（必要なら修正）</span><select name="classification">${categoryOptions(initialClassification.category, initialClassification.subcategory)}</select></label>
-      </div><div class="suggestion ${initialClassification.confidence === "low" ? "low" : ""}" data-classification-note>自動分類：${escapeHtml(initialClassification.category)} / ${escapeHtml(initialClassification.subcategory)}（${escapeHtml(initialClassification.source)}）</div></section>
+        <div class="field full dining-field"><span>外食なら必ず選択</span>${diningButtonsMarkup(selectedDiningChoice)}<small class="field-note">もう一度押すと選択を解除できます。外食は毎回、内容に合わせて選びます。</small></div>
+        <label class="field full"><span>通常の分類（外食以外・必要なら修正）</span><select name="classification">${categoryOptions(regularClassification.category, regularClassification.subcategory)}</select></label>
+      </div><div class="suggestion ${initialClassification.confidence === "low" || initialClassification.source === "manual-required" ? "low" : ""}" data-classification-note>${escapeHtml(classificationNote(initialClassification, selectedDiningChoice, record))}</div></section>
       <div class="form-actions">${record ? '<button type="button" class="button secondary" data-action="cancel-edit">編集をやめる</button>' : ""}<button class="button primary" type="submit">${record ? "更新して保存" : "追加して保存"}</button></div>
     </form>`;
 }
@@ -374,7 +441,7 @@ function detailForRecord(record) {
     const rows = SALES_FIELDS.map((field) => `<div><span>${escapeHtml(field.label)}</span><strong>${formatYen(record[field.key])}</strong></div>`).join("");
     return `${rows}<div><span>協業者報酬</span><strong>${formatYen(record.collaboratorReward)}</strong></div>`;
   }
-  if (record.type === "expense") return `<div><span>分類</span><strong>${escapeHtml(`${record.category} / ${record.subcategory}`)}</strong></div><div><span>管理ID</span><strong>${escapeHtml(record.id)}</strong></div>`;
+  if (record.type === "expense") return `<div><span>分類</span><strong>${escapeHtml(classificationLabel(record.category, record.subcategory))}</strong></div><div><span>管理ID</span><strong>${escapeHtml(record.id)}</strong></div>`;
   return `<div><span>管理ID</span><strong>${escapeHtml(record.id)}</strong></div>`;
 }
 
@@ -386,7 +453,7 @@ function renderRecordCard(record, { trash = false } = {}) {
   const actions = trash
     ? `<button class="button secondary small" type="button" data-action="restore" data-record-id="${attr(record.id)}">復元</button>`
     : `${["sale", "expense"].includes(record.type) ? `<button class="button secondary small" type="button" data-action="edit" data-record-id="${attr(record.id)}">編集</button>` : ""}<button class="button danger small" type="button" data-action="delete" data-record-id="${attr(record.id)}">ゴミ箱へ</button>`;
-  return `<article class="record-card"><div class="record-main"><div><h4>${escapeHtml(title)}</h4><p>${escapeHtml(date)}${record.type === "expense" ? ` ・ ${escapeHtml(record.category)} / ${escapeHtml(record.subcategory)}` : ""}</p></div><strong>${formatYen(value)}</strong></div><div class="record-actions">${actions}</div><details class="record-details"><summary>明細を見る</summary><div class="detail-grid">${detailForRecord(record)}</div></details></article>`;
+  return `<article class="record-card"><div class="record-main"><div><h4>${escapeHtml(title)}</h4><p>${escapeHtml(date)}${record.type === "expense" ? ` ・ ${escapeHtml(classificationLabel(record.category, record.subcategory))}` : ""}</p></div><strong>${formatYen(value)}</strong></div><div class="record-actions">${actions}</div><details class="record-details"><summary>明細を見る</summary><div class="detail-grid">${detailForRecord(record)}</div></details></article>`;
 }
 
 function historyRecords() {
@@ -448,8 +515,25 @@ function renderSettings() {
 }
 
 function currentExpenseClassification(form) {
+  const diningClassification = classificationForDiningChoice(form.elements.diningChoice.value);
+  if (diningClassification) return diningClassification;
   const [category, subcategory] = String(form.elements.classification.value || "未分類|未分類").split("|");
   return { category, subcategory };
+}
+
+function updateDiningButtons(form) {
+  const selectedChoice = form.elements.diningChoice.value;
+  for (const button of form.querySelectorAll("[data-dining-choice]")) {
+    const pressed = button.dataset.diningChoice === selectedChoice;
+    button.setAttribute("aria-pressed", String(pressed));
+    button.classList.toggle("is-selected", pressed);
+  }
+}
+
+function setClassificationNote(form, message, { low = false } = {}) {
+  const note = form.querySelector("[data-classification-note]");
+  note.textContent = message;
+  note.classList.toggle("low", low);
 }
 
 function updateExpenseSuggestion(form) {
@@ -457,10 +541,41 @@ function updateExpenseSuggestion(form) {
   const result = classifyExpense(description, state.records);
   form.elements.autoCategory.value = result.category;
   form.elements.autoSubcategory.value = result.subcategory;
+  form.elements.autoClassificationSource.value = result.source;
+  // 専用ボタンで決めた外食分類は、入力中の自動分類で上書きしません。
+  if (form.elements.diningChoice.value) {
+    setClassificationNote(form, "外食の分類を選択中です。支払先・内容を編集しても、この選択は変わりません。");
+    return;
+  }
+  // 利用者が通常分類を明示した後は、商品名を続けて編集しても選択を保ちます。
+  if (form.elements.manualRegularClassification.value !== "false") {
+    const current = currentExpenseClassification(form);
+    const isExistingClassification = form.elements.manualRegularClassification.value === "existing";
+    setClassificationNote(
+      form,
+      `${isExistingClassification ? "保存済みの通常分類を保持中です" : "通常分類を手動で選択中です"}：${classificationLabel(current.category, current.subcategory)}`,
+    );
+    return;
+  }
   form.elements.classification.value = `${result.category}|${result.subcategory}`;
-  const note = form.querySelector("[data-classification-note]");
-  note.classList.toggle("low", result.confidence === "low");
-  note.textContent = `自動分類：${result.category} / ${result.subcategory}（${result.source}）`;
+  if (result.source === "manual-required") {
+    setClassificationNote(form, "ランチ・カフェ・会食などは、自費か経費かを上の外食ボタンで選んでください。", { low: true });
+    return;
+  }
+  setClassificationNote(form, `自動分類：${classificationLabel(result.category, result.subcategory)}（${result.source}）`, { low: result.confidence === "low" });
+}
+
+function toggleDiningChoice(form, choice) {
+  // 同じボタンをもう一度押すと解除します。解除後は現在の内容から通常分類を提案します。
+  form.elements.diningChoice.value = form.elements.diningChoice.value === choice ? "" : choice;
+  // 外食ボタンを押した時点で、通常分類の明示上書きは使いません。
+  form.elements.manualRegularClassification.value = "false";
+  updateDiningButtons(form);
+  if (form.elements.diningChoice.value) {
+    setClassificationNote(form, "外食の分類を選択中です。支払先・内容を編集しても、この選択は変わりません。");
+  } else {
+    updateExpenseSuggestion(form);
+  }
 }
 
 function updateSaleTotal(form) {
@@ -482,15 +597,37 @@ function makeExpenseRecord(form) {
   const payeeContent = form.elements.payeeContent.value.trim();
   const expenseAmount = amount(form.elements.amount.value);
   const { category, subcategory } = currentExpenseClassification(form);
+  const old = state.records.find((record) => record.id === form.elements.recordId.value);
   if (!date || !payeeContent) throw new Error("日付と支払先・内容を入力してください。");
   if (!expenseAmount) throw new Error("金額は¥1以上で入力してください。");
+  const keepsLegacyDining = old
+    && isLegacyDiningClassification(old.category, old.subcategory)
+    && isLegacyDiningClassification(category, subcategory);
+  const hasLearnedRegularClassification = form.elements.autoClassificationSource.value === "learned"
+    && form.elements.autoCategory.value === category
+    && form.elements.autoSubcategory.value === subcategory
+    && !isDiningClassification(category, subcategory);
+  const canSave = canSaveDiningKeywordExpense({
+    hasDiningKeyword: Boolean(hasDiningKeyword(payeeContent)),
+    hasDiningChoice: Boolean(form.elements.diningChoice.value),
+    keepsLegacyDining,
+    hasManualRegularClassification: form.elements.manualRegularClassification.value !== "false",
+    hasLearnedRegularClassification,
+  });
+  if (!canSave) {
+    throw new Error("ランチ・カフェ・会食などの外食は、「自費の外食」か「経費の外食」を選んでください。");
+  }
   const payload = { date, payeeContent, description: payeeContent, amount: expenseAmount, category, subcategory };
-  const old = state.records.find((record) => record.id === form.elements.recordId.value);
   return old ? { ...old, ...payload } : createRecord("expense", payload);
 }
 
 function learnExpenseClassification(nextState, form, record) {
   const normalized = normalizeDescription(record.payeeContent);
+  // 外食は支払先が同じでも自費・経費が変わるため、選択内容も旧ルールも学習しません。
+  if (!shouldLearnExpenseClassification({
+    hasManualRegularClassification: form.elements.manualRegularClassification.value === "true",
+    isDiningClassification: isDiningClassification(record.category, record.subcategory),
+  })) return nextState;
   const automatic = `${form.elements.autoCategory.value}|${form.elements.autoSubcategory.value}`;
   const manual = form.elements.classification.value;
   if (!normalized || automatic === manual) return nextState;
@@ -612,6 +749,11 @@ async function importCsv(file) {
 async function handleMainClick(event) {
   const button = event.target.closest("button");
   if (!button || !state) return;
+  if (button.dataset.diningChoice) {
+    const form = button.closest("form[data-form=expense]");
+    if (form) toggleDiningChoice(form, button.dataset.diningChoice);
+    return;
+  }
   if (button.dataset.monthShift) {
     selectedMonth = shiftMonth(selectedMonth, Number(button.dataset.monthShift));
     renderApp();
@@ -655,9 +797,12 @@ function handleMainInput(event) {
 function handleMainChange(event) {
   const form = event.target.closest("form[data-form]");
   if (form?.dataset.form === "expense" && event.target.name === "classification") {
-    const note = form.querySelector("[data-classification-note]");
-    note.textContent = "手動で分類を選択中です。同じ支払先・内容は次回からこの分類を提案します。";
-    note.classList.remove("low");
+    // 通常分類を選び直したら、外食ボタンの選択は明示的に解除します。
+    // これで保存時に専用ボタンの値が通常分類を上書きすることはありません。
+    form.elements.diningChoice.value = "";
+    form.elements.manualRegularClassification.value = "true";
+    updateDiningButtons(form);
+    setClassificationNote(form, "手動で分類を選択中です。同じ支払先・内容は次回からこの分類を提案します。");
   }
 }
 

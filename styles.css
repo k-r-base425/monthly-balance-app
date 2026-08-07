@@ -301,6 +301,30 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .suggestion.low { color: var(--orange); background: var(--orange-soft); }
 
+/* 外食は自費か経費かを内容だけで決めないため、指で押しやすい専用ボタンにします。 */
+.dining-choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dining-choice {
+  min-height: 76px;
+  display: grid;
+  gap: 4px;
+  align-content: center;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: #fbfdfe;
+  text-align: left;
+}
+.dining-choice strong { font-size: 15px; }
+.dining-choice small { color: var(--muted); font-size: 11px; font-weight: 700; }
+.dining-choice.is-selected {
+  border-color: var(--navy);
+  color: white;
+  background: var(--navy);
+  box-shadow: 0 5px 14px rgba(22, 59, 92, .18);
+}
+.dining-choice.is-selected small { color: rgba(255,255,255,.78); }
+
 .record-list { display: grid; gap: 10px; }
 .record-card {
   padding: 16px;
@@ -410,6 +434,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .month-switcher { width: 100%; }
   .summary-card { min-height: 104px; padding: 15px; }
   .quick-actions, .form-grid { grid-template-columns: 1fr; }
+  .dining-choice-grid { grid-template-columns: 1fr; }
   .field.full { grid-column: auto; }
   .pin-grid { grid-template-columns: 1fr; }
   .form-actions { display: grid; grid-template-columns: 1fr 1fr; }

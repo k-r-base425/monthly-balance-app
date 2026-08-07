@@ -38,6 +38,26 @@ test("週次売上5項目と協業報酬を月次集計する", () => {
   assert.equal(summary.rewardTotal, 4_000);
 });
 
+test("自費の外食は生活費、経費の外食は変動費、旧外食分類は生活費に集計する", () => {
+  let state = createInitialState("2026-08");
+  const expenses = [
+    { amount: 1_000, category: "生活費", subcategory: "外食（自費）" },
+    { amount: 2_000, category: "事業経費", subcategory: "外食（経費）" },
+    { amount: 3_000, category: "生活費", subcategory: "会食・外食" },
+  ];
+  for (const [index, expense] of expenses.entries()) {
+    state = addOrUpdateRecord(state, createRecord("expense", {
+      date: `2026-08-0${index + 1}`,
+      payeeContent: `外食${index + 1}`,
+      description: `外食${index + 1}`,
+      ...expense,
+    }));
+  }
+  const summary = monthlySummary(state, "2026-08");
+  assert.equal(summary.livingExpenses, 4_000);
+  assert.equal(summary.variableExpenses, 2_000);
+});
+
 test("CSV同期向けマージは更新日時が新しい明細を優先する", () => {
   const state = {
     ...createInitialState("2026-08"),
